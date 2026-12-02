@@ -1,0 +1,19 @@
+# outputs, data, weights, logs -- never commit
+test_out/
+*_metashape/
+*.mp4
+*.mov
+*.MOV
+*.jpg
+*.png
+*.h5
+*.db
+*.ply
+*.psx
+*.files/
+*.log
+*.pth
+*.safetensors
+__pycache__/
+*.pyc
+.venv/

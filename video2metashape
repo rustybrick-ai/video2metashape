@@ -1,0 +1,81 @@
+#!/bin/bash
+# video2metashape -- run the pipeline in the video2metashape:latest container.
+#   video2metashape input.mp4 [--frontend droid|sfm] [--overlap 0.8] [--features aliked|disk|superpoint]
+#                   [--device auto|cuda|cpu] [--out DIR] [other options: --help]
+# --preset accurate|fast (default accurate): see the README for runtime and accuracy.
+# --frontend droid: our SfM (self-calibration + QA cross-check) -> DROID-SLAM poses with those
+#                   intrinsics -> hybrid back-end (our tie points + bundle adjustment) -> Metashape.
+# --frontend sfm:   our SfM only (COLMAP incremental), exported directly.
+# Env: V2M_CPUSET=24-31   pin the container to these CPUs (docker --cpuset-cpus)
+#      V2M_IMAGE          image (default video2metashape:latest)
+#      V2M_GPUS           docker --gpus value (default "all"; "none" = no GPU)
+#      V2M_DROID_IMAGE    DROID-SLAM image (default video2metashape-droid:latest, build: droid/)
+set -euo pipefail
+IMAGE=${V2M_IMAGE:-video2metashape:latest}
+HERE=$(dirname "$(realpath "$0")")
+
+if [ $# -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    exec docker run --rm "$IMAGE" --help
+fi
+
+IN="" OUT="" DEVICE=auto FRONTEND=${V2M_FRONTEND:-droid} PRESET=accurate ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) OUT=$2; shift 2 ;;
+        --out=*) OUT=${1#--out=}; shift ;;
+        --preset) PRESET=$2; shift 2 ;;
+        --preset=*) PRESET=${1#--preset=}; shift ;;
+        --frontend) FRONTEND=$2; shift 2 ;;
+        --frontend=*) FRONTEND=${1#--frontend=}; shift ;;
+        --device) DEVICE=$2; ARGS+=("$1" "$2"); shift 2 ;;
+        --device=*) DEVICE=${1#--device=}; ARGS+=("$1"); shift ;;
+        -*) ARGS+=("$1"); [ $# -gt 1 ] && [[ "$2" != -* ]] && { ARGS+=("$2"); shift; }; shift ;;
+        *) [ -z "$IN" ] && IN=$1 || { echo "unexpected argument: $1" >&2; exit 2; }; shift ;;
+    esac
+done
+[ -n "$IN" ] || { echo "usage: video2metashape input.mp4 [options]" >&2; exit 2; }
+[ -f "$IN" ] || { echo "not found: $IN" >&2; exit 2; }
+IN=$(realpath "$IN"); NAME=$(basename "$IN"); STEM=${NAME%.*}
+OUT=${OUT:-$PWD/${STEM}_metashape}
+mkdir -p "$OUT"; OUT=$(realpath "$OUT")
+
+DOCKER=(docker run --rm --shm-size 8g -u "$(id -u):$(id -g)" -e HOME=/tmp
+        -v "$IN:/in/$NAME:ro" -v "$OUT:/out" -e V2M_HOST_OUT="$OUT")
+GPUS=${V2M_GPUS:-all}
+if [ "$DEVICE" != "cpu" ] && [ "$GPUS" != "none" ]; then DOCKER+=(--gpus "$GPUS"); fi
+[ -n "${V2M_CPUSET:-}" ] && DOCKER+=(--cpuset-cpus "$V2M_CPUSET")
+[ -n "${V2M_NAME:-}" ] && DOCKER+=(--name "$V2M_NAME")
+# run this checkout's v2m package (so code edits apply without a rebuild)
+DOCKER+=(-v "$HERE/v2m:/opt/v2m/v2m:ro")
+
+if [ "$FRONTEND" = sfm ]; then
+    exec "${DOCKER[@]}" "$IMAGE" "/in/$NAME" --out /out "${ARGS[@]}"
+fi
+[ "$FRONTEND" = droid ] || { echo "unknown --frontend $FRONTEND" >&2; exit 2; }
+case "$PRESET" in
+  # self-calibration SfM on the first frames | DROID input fps | hybrid tie-point frames + features
+  accurate) SFM_P=(--max-frames 200 --retrieval-k 0); PREP_P=(--fps 30)
+            HYB_P=(--min-dt 0.4 --max-keypoints 4096 --seq-k 10 --retrieval-k 10) ;;
+  fast)     SFM_P=(--max-frames 100 --retrieval-k 0 --max-keypoints 2048); PREP_P=(--fps 15)
+            HYB_P=(--min-dt 0.6 --max-keypoints 2048 --seq-k 6 --retrieval-k 5) ;;
+  *) echo "unknown --preset $PRESET (accurate|fast)" >&2; exit 2 ;;
+esac
+named() { if [ -n "${V2M_NAME:-}" ]; then echo "--name ${V2M_NAME}_$1"; fi; }
+BASE=(docker run --rm --shm-size 8g -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$IN:/in/$NAME:ro" -v "$OUT:/out"
+      -v "$HERE/v2m:/opt/v2m/v2m:ro")
+[ "$DEVICE" != "cpu" ] && [ "$GPUS" != "none" ] && BASE+=(--gpus "$GPUS")
+[ -n "${V2M_CPUSET:-}" ] && BASE+=(--cpuset-cpus "$V2M_CPUSET")
+T=$OUT/timings.txt; : > "$T"
+step() { local n=$1; shift; local t0; t0=$(date +%s.%N); echo "+ $*" >&2; "$@";
+         awk -v n="$n" -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%s %.1f\n", n, b-a}' >> "$T"; }
+# 1. our SfM: self-calibration, fallback result and QA cross-check
+step sfm "${BASE[@]}" $(named sfm) -e V2M_HOST_OUT="$OUT/sfm" "$IMAGE" "/in/$NAME" --out /out/sfm "${SFM_P[@]}" "${ARGS[@]}"
+# 2. DROID-SLAM input with the self-calibrated intrinsics
+step droidprep "${BASE[@]}" $(named prep) --entrypoint python3 "$IMAGE" -m v2m.droidprep "/in/$NAME" /out "${PREP_P[@]}"
+# 3. DROID-SLAM poses
+step droid "${BASE[@]}" $(named droid) -e DROID_MAP=0 "${V2M_DROID_IMAGE:-video2metashape-droid:latest}" \
+    mono /out/droid/seq /out/droid/run
+# 4. hybrid back-end + final Metashape folder + QA (reads timings.txt)
+step hybrid "${BASE[@]}" $(named hybrid) -e V2M_HOST_OUT="$OUT" --entrypoint python3 "$IMAGE" -m v2m.hybrid /out --device "$DEVICE" "${HYB_P[@]}"
+cat "$T"
+echo "output: $OUT"

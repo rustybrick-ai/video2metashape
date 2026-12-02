@@ -1,0 +1,48 @@
+# docker compose alternative to the wrappers (Linux and Windows/Docker Desktop).
+#
+#   build:  docker compose build
+#   run (V2M_IN = folder with the video, V2M_OUT = output folder, VIDEO = file name):
+#     docker compose run --rm sfm    /in/$VIDEO --out /out/sfm      # 1. SfM (self-calibration)
+#     docker compose run --rm prep   /in/$VIDEO /out                # 2. DROID input
+#     docker compose run --rm droid                                 # 3. DROID-SLAM poses
+#     docker compose run --rm hybrid                                # 4. hybrid back-end -> Metashape folder
+#   SfM-only result in one step:  docker compose run --rm sfm /in/$VIDEO --out /out
+#
+# On Linux set V2M_UID=$(id -u) and V2M_GID=$(id -g) so the outputs belong to you
+# (Docker Desktop on Windows ignores this).
+x-common: &common
+  image: video2metashape:latest
+  shm_size: 8gb
+  user: "${V2M_UID:-0}:${V2M_GID:-0}"
+  environment:
+    HOME: /tmp
+  volumes:
+    - "${V2M_IN:-./input}:/in:ro"
+    - "${V2M_OUT:-./output}:/out"
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  sfm:
+    <<: *common
+    build: .
+  prep:
+    <<: *common
+    entrypoint: ["python3", "-m", "v2m.droidprep"]
+  droid:
+    <<: *common
+    image: video2metashape-droid:latest
+    build: ./droid
+    environment:
+      HOME: /tmp
+      DROID_MAP: "0"
+    command: ["mono", "/out/droid/seq", "/out/droid/run"]
+  hybrid:
+    <<: *common
+    entrypoint: ["python3", "-m", "v2m.hybrid"]
+    command: ["/out"]
