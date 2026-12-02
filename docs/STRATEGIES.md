@@ -28,7 +28,7 @@ Test data: ADVIO mall walks (iPhone, ground-truth paths), https://github.com/Aal
 - DPVO / DPV-SLAM: https://github.com/princeton-vl/DPVO
 - MASt3R-SLAM: https://github.com/rmurai0610/MASt3R-SLAM
 - MegaSaM: https://github.com/mega-sam/mega-sam
-- FoundationSLAM (DROID + stereo foundation priors), paper: https://arxiv.org/abs/2512.25008
+- FoundationSLAM (DROID + stereo foundation priors), paper only, NO PUBLIC CODE OR WEIGHTS (cannot be compared): https://arxiv.org/abs/2512.25008
 
 ## 4. Feed-forward / foundation-model reconstruction for long video
 - LingBot-Map 2.0: https://github.com/Robbyant/lingbot-map-v2 (v1: https://github.com/Robbyant/lingbot-map)
@@ -56,3 +56,20 @@ Test data: ADVIO mall walks (iPhone, ground-truth paths), https://github.com/Aal
 - ORBIT++ (in-the-wild SfM benchmark): https://arxiv.org/abs/2608.22039
 - ScaleMaster (large indoor scale failures): https://arxiv.org/abs/2602.18174
 - VSLAM-LAB (independent SLAM comparison): https://arxiv.org/abs/2504.04457
+
+## Added to the comparison (second batch)
+- GO-SLAM (DROID-style + loop closure + full BA)
+- GLORIE-SLAM
+- Hi-SLAM2
+- LDSO (direct sparse odometry with loop closure)
+- AirSLAM (point + line features; fallback PL-SLAM / Structure-PLP-SLAM)
+- VGGSfM (learned SfM with tracks)
+- MASt3R-SfM
+- InstantSfM (GPU SfM)
+
+## Pipeline components being tested inside video2metashape
+- GeoCalib (self-calibration + gravity from images)
+- Monocular depth priors in bundle adjustment: MoGe-2, UniDepth, Depth Pro, Metric3D v2
+- Manhattan / vertical-wall constraints for corridors
+- Matchers: XFeat, RoMa, Efficient LoFTR, DeDoDe (with LightGlue where applicable)
+- COLMAP global mapper
